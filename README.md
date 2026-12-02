@@ -1,32 +1,61 @@
 # Visual Diff
 
-Open the eight homepage section stories in Storybook with:
+Visual Diff compares Storybook screenshots by story ID across two Git
+revisions. It can write a local Markdown report or post a comment on a GitHub
+pull request. The report includes before and after screenshots and highlights
+changed pixels in green.
+
+## Install
+
+From your Storybook project's repository, with Node.js 22 or newer and Git:
 
 ```sh
-pnpm --dir apps/marketing storybook
+pnpm add -D github:GlobalUnderdog/visual-diff
+pnpm exec visual-diff --install-browser
 ```
 
-`pnpm visual-diff` compares Storybook screenshots by story ID. After pushing a
-PR branch, run it to post one PR comment with changed pixels highlighted in
-green. Expand each comparison to see the original before and after screenshots
-side by side. An added or removed story gets the available image.
+With npm, use `npm install -D github:GlobalUnderdog/visual-diff` and
+`npx visual-diff --install-browser`.
+
+On a Linux runner that needs Chromium system libraries, use
+`pnpm exec visual-diff --install-browser --with-deps`.
+
+## Compare stories
 
 ```sh
-pnpm visual-diff
-pnpm visual-diff --dry-run
-pnpm visual-diff --base <ref> --head <ref> --dry-run --out /tmp/visual-diff
+pnpm exec visual-diff --dry-run --out ./visual-diff-report
 ```
 
-The default comparison is the committed head against its merge-base with
-`origin/main`. A revision that predates Storybook has an empty story set, so
-the first report shows all eight stories as added. The script builds and
-captures both revisions concurrently using separate worktrees and 1280 × 800
-Chromium contexts with reduced motion. Capture and build caches live under
-`~/.cache/mockatoo-visual-diff/`. Use `--no-cache` to refresh screenshots.
+By default, Visual Diff compares committed `HEAD` with its merge base against
+`origin/main`. Use `--base <ref>` and `--head <ref>` to choose revisions.
+It installs dependencies and builds each revision in a separate Git worktree.
+The build must produce a static Storybook with `index.json` and `iframe.html`.
 
-Coverage is the default state of each homepage section. The story screenshots
-exclude page layout between sections, generated docs, and interaction states.
+| Flag | Default |
+| --- | --- |
+| `--storybook-config <path>` | `.storybook`, a tracked directory or config file used to detect Storybook at each revision |
+| `--storybook-output <dir>` | `storybook-static` |
+| `--install-command <command>` | `npm ci`. Pass `--install-command ''` to skip installation. |
+| `--build-command <command>` | `npm run build-storybook` |
+| `--story-selector <selector>` | `#storybook-root` |
+| `--watch <paths...>` | Capture whenever any tracked files differ. Use trailing slashes for directory prefixes. |
 
-Published images live on the `visual-diffs` branch. Private-repo images require
-access to the repository. If a process was killed and left a cache lock behind,
-check that it has stopped before removing the lock file named in the error.
+Paths in these flags are relative to the Git root. The install and build
+commands run in the shell from the root of each worktree. For example, in a
+pnpm workspace with Storybook under `apps/web`:
+
+```sh
+pnpm exec visual-diff --dry-run --out ./visual-diff-report \
+  --storybook-config apps/web/.storybook \
+  --storybook-output apps/web/dist/storybook \
+  --install-command 'pnpm install --frozen-lockfile' \
+  --build-command 'pnpm --dir apps/web build-storybook'
+```
+
+To publish, push your branch, open a pull request, and rerun without
+`--dry-run` using an authenticated GitHub CLI (`gh`). Visual Diff pushes
+images to the repository's `visual-diffs` branch and creates or updates one
+PR comment. Pass `--pr <number>` to select the pull request explicitly.
+
+Use `--no-cache` to refresh screenshots. Run `visual-diff --help` for all
+options.

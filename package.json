@@ -1,0 +1,30 @@
+{
+  "name": "visual-diff",
+  "version": "0.1.0",
+  "description": "Compare Storybook screenshots across Git revisions",
+  "type": "module",
+  "bin": {
+    "visual-diff": "./cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "capture.ts",
+    "compare.ts",
+    "main.ts",
+    "paths.ts",
+    "publish.ts",
+    "report.ts"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@playwright/test": "^1.57.0",
+    "commander": "^14.0.0",
+    "pixelmatch": "^7.1.0",
+    "pngjs": "^7.0.0",
+    "sirv": "^3.0.0",
+    "tsx": "^4.21.0",
+    "zod": "^4.0.0"
+  }
+}

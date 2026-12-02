@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -7,8 +7,15 @@ import type { Browser } from "@playwright/test";
 import sirv from "sirv";
 import { z } from "zod";
 
-const exec = promisify(execFile);
-const MARKETING = "apps/marketing";
+const executeFile = promisify(execFile);
+const executeShell = promisify(exec);
+export type StorybookOptions = {
+	config: string;
+	output: string;
+	installCommand: string;
+	buildCommand: string;
+	selector: string;
+};
 const CAPTURE_PAGES = 4;
 const storySchema = z.object({
 	id: z.string().regex(/^[a-z0-9_-]+$/),
@@ -22,19 +29,19 @@ export const manifestSchema = z.array(storySchema);
 export type Manifest = z.infer<typeof manifestSchema>;
 
 export async function run(command: string, args: string[], cwd: string) {
-	const { stdout } = await exec(command, args, { cwd });
-	return stdout.trim();
+	const { stdout } = await executeFile(command, args, { cwd });
+	return stdout.trimEnd();
 }
 
-export async function hasStorybook(repo: string, sha: string) {
-	const config = `${MARKETING}/.storybook/main.ts`;
-	return Boolean(await run("git", ["ls-tree", sha, "--", config], repo));
+export async function hasStorybook(repo: string, sha: string, config: string) {
+	return Boolean(await run("git", ["--literal-pathspecs", "ls-tree", sha, "--", config], repo));
 }
 
 export async function buildStorybook(
 	repo: string,
 	dir: string,
 	sha: string,
+	options: StorybookOptions,
 	log: (message: string) => void,
 ) {
 	await mkdir(dir, { recursive: true });
@@ -49,25 +56,19 @@ export async function buildStorybook(
 		await run("git", ["checkout", "--quiet", "--detach", "--force", sha], dir);
 	}
 
-	const output = join(dir, MARKETING, "dist/storybook");
+	const output = join(dir, options.output);
 	const buildMarker = join(output, ".visual-diff-sha");
 	if ((await readFile(buildMarker, "utf8").catch(() => "")) === sha) {
 		return output;
 	}
 
-	const lockfile = await readFile(join(dir, "pnpm-lock.yaml"), "utf8");
-	const lockMarker = join(dir, "node_modules", ".visual-diff-lockfile");
-	if ((await readFile(lockMarker, "utf8").catch(() => "")) !== lockfile) {
+	if (options.installCommand) {
 		log("installing dependencies");
-		await run(
-			"pnpm",
-			["install", "--frozen-lockfile", "--prefer-offline"],
-			dir,
-		);
-		await writeFile(lockMarker, lockfile);
+		await executeShell(options.installCommand, { cwd: dir, maxBuffer: 16 * 1024 * 1024 });
 	}
 	log("building Storybook");
-	await run("pnpm", ["--dir", MARKETING, "build-storybook"], dir);
+	await executeShell(options.buildCommand, { cwd: dir, maxBuffer: 16 * 1024 * 1024 });
+	await readFile(join(output, "index.json"));
 	await writeFile(buildMarker, sha);
 	return output;
 }
@@ -76,6 +77,7 @@ export async function captureStories(
 	browser: Browser,
 	build: string,
 	outDir: string,
+	selector: string,
 ) {
 	const index = indexSchema.parse(
 		JSON.parse(await readFile(join(build, "index.json"), "utf8")),
@@ -114,7 +116,7 @@ export async function captureStories(
 					for (let story = queue.shift(); story; story = queue.shift()) {
 						const { id } = story;
 						await page.goto(`${origin}/iframe.html?id=${id}&viewMode=story`);
-						const canvas = page.locator("#storybook-root > main");
+						const canvas = page.locator(selector);
 						await canvas.waitFor({ timeout: 15_000 });
 						await canvas.evaluate(async (element) => {
 							await document.fonts.ready;
@@ -147,7 +149,7 @@ export async function renderSentinel(browser: Browser) {
 	const page = await browser.newPage({ viewport: { width: 450, height: 100 } });
 	try {
 		await page.setContent(
-			'<body style="font: 24px system-ui">Mockatoo — Ünïcødé 123 <code>OAuth</code></body>',
+			'<body style="font: 24px system-ui">Visual Diff — Ünïcødé 123 <code>OAuth</code></body>',
 		);
 		return await page.screenshot();
 	} finally {

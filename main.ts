@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { arch, homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { Command } from "commander";
 import {
@@ -44,20 +46,74 @@ async function lock(cache: string) {
 	return () => rm(file, { force: true });
 }
 
+function repositoryPath(path: string): string {
+	const relative = posix.normalize(path.replaceAll("\\", "/")).replace(/\/+$/, "");
+	if (
+		!relative ||
+		relative === "." ||
+		isAbsolute(path) ||
+		relative.startsWith("/") ||
+		relative === ".." ||
+		relative.startsWith("../")
+	)
+		throw new Error(`Expected a path inside the repository: ${path}`);
+	return relative;
+}
+
 async function main() {
 	const options = new Command()
-		.description("Visual diff of marketing Storybook stories, posted to the PR")
+		.description("Compare Storybook screenshots and report changes on a pull request")
 		.option("--head <ref>", "commit to compare", "HEAD")
 		.option(
 			"--base <ref>",
 			"base commit (default: merge-base with origin/main)",
 		)
+		.option(
+			"--storybook-config <path>",
+			"tracked Storybook config file or directory",
+			".storybook",
+		)
+		.option(
+			"--storybook-output <dir>",
+			"static Storybook build directory",
+			"storybook-static",
+		)
+		.option(
+			"--install-command <command>",
+			"dependency install command (empty to skip)",
+			"npm ci",
+		)
+		.option(
+			"--build-command <command>",
+			"Storybook build command",
+			"npm run build-storybook",
+		)
+		.option(
+			"--story-selector <selector>",
+			"element to screenshot in each story",
+			"#storybook-root",
+		)
+		.option(
+			"--watch <paths...>",
+			"capture only when these files or directory prefixes change",
+			[],
+		)
+		.option("--install-browser", "install Chromium and exit")
+		.option("--with-deps", "install Chromium and its operating system dependencies")
 		.option("--pr <number>", "PR number (default: open PR for this branch)")
 		.option("--dry-run", "write the report locally")
 		.option("--no-cache", "re-capture both sides")
 		.option("--out <dir>", "where to write the report and images")
 		.parse()
 		.opts<{
+			storybookConfig: string;
+			storybookOutput: string;
+			installCommand: string;
+			buildCommand: string;
+			storySelector: string;
+			watch: string[];
+			installBrowser?: boolean;
+			withDeps?: boolean;
 			head: string;
 			base?: string;
 			pr?: string;
@@ -66,6 +122,27 @@ async function main() {
 			out?: string;
 		}>();
 
+	if (options.installBrowser || options.withDeps) {
+		const cli = fileURLToPath(
+			new URL("./cli.js", import.meta.resolve("@playwright/test/package.json")),
+		);
+		const args = [cli, "install", ...(options.withDeps ? ["--with-deps"] : []), "chromium"];
+		const result = spawnSync(process.execPath, args, { stdio: "inherit" });
+		if (result.error) throw result.error;
+		process.exitCode = result.status ?? 1;
+		return;
+	}
+
+	const storybook = {
+		config: repositoryPath(options.storybookConfig),
+		output: repositoryPath(options.storybookOutput),
+		installCommand: options.installCommand,
+		buildCommand: options.buildCommand,
+		selector: options.storySelector,
+	};
+	const watch = options.watch.map((path) =>
+		repositoryPath(path) + (path.endsWith("/") ? "/" : ""),
+	);
 	const repo = await run(
 		"git",
 		["rev-parse", "--show-toplevel"],
@@ -119,23 +196,24 @@ async function main() {
 	const cache = join(
 		homedir(),
 		".cache",
-		"mockatoo-visual-diff",
+		"visual-diff",
 		hash(commonDir),
+		hash(JSON.stringify(storybook)),
 	);
 	const outDir =
 		options.out ??
 		join(cache, "out", `${head.slice(0, 7)}-${base.slice(0, 7)}`);
 	const changed = (
-		await run("git", ["diff", "--name-only", base, head], repo)
-	).split("\n");
+		await run("git", ["diff", "--name-only", "--no-renames", "-z", base, head], repo)
+	).split("\0").filter(Boolean);
 	let results: StoryResult[] = [];
 	let note: string | undefined;
-	if (!touchesUi(changed)) {
-		note = "Skipped capture because no marketing UI files changed.";
+	if (!touchesUi(changed, watch)) {
+		note = "Skipped capture because no watched files changed.";
 	} else {
 		const [baseHasStories, headHasStories] = await Promise.all([
-			hasStorybook(repo, base),
-			hasStorybook(repo, head),
+			hasStorybook(repo, base, storybook.config),
+			hasStorybook(repo, head, storybook.config),
 		]);
 		if (!baseHasStories)
 			note =
@@ -144,7 +222,7 @@ async function main() {
 			note =
 				"The head commit has no Storybook. Existing base stories are shown as removed.";
 		if (!baseHasStories && !headHasStories)
-			note = "Neither commit has a marketing Storybook.";
+			note = "Neither commit has a Storybook at the configured path.";
 
 		if (baseHasStories || headHasStories) {
 			await mkdir(cache, { recursive: true });
@@ -196,10 +274,16 @@ async function main() {
 							repo,
 							join(cache, "worktrees", side),
 							sha,
+							storybook,
 							(message) => log(`${side}: ${message}`),
 						);
 						await rm(manifestFile, { force: true });
-						const manifest = await captureStories(browser, build, dir);
+						const manifest = await captureStories(
+							browser,
+							build,
+							dir,
+							storybook.selector,
+						);
 						log(`${side}: captured ${manifest.length} stories`);
 						return { manifest, dir };
 					};

@@ -77,16 +77,12 @@ it("pairs stories by ID and reports changed, resized, added and removed screensh
 	}
 });
 
-it("captures shared UI changes and skips docs-only or engine-only changes", () => {
-	expect(touchesUi(["apps/marketing/.storybook/preview.tsx"])).toBe(true);
-	expect(touchesUi(["apps/mock/public/_assets/theme.css"])).toBe(true);
-	expect(touchesUi(["packages/ui/components/button.tsx"])).toBe(true);
-	expect(touchesUi(["packages/catalog/providers.ts"])).toBe(true);
-	expect(touchesUi(["pnpm-lock.yaml"])).toBe(true);
-	expect(
-		touchesUi([
-			"public/connectors/docs/ci.md",
-			"apps/mock/engine/src/engine.ts",
-		]),
-	).toBe(false);
+it("captures changes to watched files or directories", () => {
+	const watch = ["apps/web/", "packages/ui/", "pnpm-lock.yaml"];
+	expect(touchesUi(["apps/web/.storybook/preview.tsx"], watch)).toBe(true);
+	expect(touchesUi(["packages/ui/components/button.tsx"], watch)).toBe(true);
+	expect(touchesUi(["pnpm-lock.yaml"], watch)).toBe(true);
+	expect(touchesUi(["docs/guide.md", "apps/web-other/index.ts"], watch)).toBe(false);
+	expect(touchesUi(["docs/guide.md"], [])).toBe(true);
+	expect(touchesUi([], [])).toBe(false);
 });
